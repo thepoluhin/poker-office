@@ -222,7 +222,7 @@ function view(c) {
 function push() {
   syncButtonDraw();
   syncTurnTimer();
-  for (const c of clients.values()) send(c, 'state', view(c));
+  for (const c of clients.values()) if (c.res) send(c, 'state', view(c));
   scheduleSave();
 }
 
@@ -300,9 +300,15 @@ function restoreTable() {
 }
 
 // ---------- таймер хода ----------
+let turnLimit = 0; // Лимит фиксируется в начале хода.
 function syncTurnTimer() {
   const key = game.toAct >= 0 ? `${game.handNo}:${game.phase}:${game.toAct}:${game.currentBet}` : '';
-  if (key === turnKey) return;
+  if (key === turnKey) {
+    // Переподключение отменяет только резервный таймер.
+    if (!key || turnLimit || turnTotal === turnMsFor(game.toAct)) return;
+  } else {
+    turnLimit = rules.turnMs;
+  }
   turnKey = key;
   clearTimeout(turnTimer);
   turnTimer = null;
@@ -317,7 +323,7 @@ function syncTurnTimer() {
 function turnMsFor(seat) {
   const s = game.seats[seat];
   const online = s && (clientById(s.id) || {}).res;
-  return rules.turnMs || (online ? 0 : OFFLINE_TURN_MS);
+  return turnLimit || (online ? 0 : OFFLINE_TURN_MS);
 }
 function armTurn(ms) {
   clearTimeout(turnTimer);
@@ -782,14 +788,17 @@ function checkPauseVotes() {
   const need = pauseVoters();
   if (!need.length || !need.every((s) => pauseReq.votes.has(s.id))) return;
   const asker = clientById(pauseReq.by);
-  pausedBy = asker ? asker.name : '';
+  pauseGame(asker ? asker.name : '');
+  log('Пауза: все согласны', { act: 'pause' });
+}
+function pauseGame(name) {
+  pausedBy = name;
   cancelPauseReq();
   paused = true;
   turnLeftOnPause = turnTimer ? Math.max(1000, turnDeadline - Date.now()) : 0;
   clearTimeout(turnTimer);
   turnTimer = null;
   tourClock();
-  log('Пауза: все согласны', { act: 'pause' });
 }
 function resume() {
   paused = false;
@@ -1172,13 +1181,7 @@ const commands = {
     if (paused) return;
     if (c.isHost) {
       // админ ставит паузу сразу, без голосования
-      cancelPauseReq();
-      pausedBy = c.name;
-      paused = true;
-      turnLeftOnPause = turnTimer ? Math.max(1000, turnDeadline - Date.now()) : 0;
-      clearTimeout(turnTimer);
-      turnTimer = null;
-      tourClock();
+      pauseGame(c.name);
       log(`${c.name} ставит паузу`, { act: 'pause' });
       push();
       return;
@@ -1343,7 +1346,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/away') {
       const m = await readBody(req).catch(() => ({}));
       const c = clients.get(m.token);
-      if (c && c.res) { const r = c.res; goOffline(c, r); r.end(); }
+      if (c && c.res && c.streamId === m.streamId) { const r = c.res; goOffline(c, r); r.end(); }
       res.writeHead(204); res.end();
       return;
     }
@@ -1354,7 +1357,8 @@ const server = http.createServer(async (req, res) => {
       if (c.res) c.res.end();
       c.res = res;
       c.isHost = c.isHost || isLocal(req, c);
-      send(c, 'hello', { avatars: AVATARS, themes: THEMES, history, build: BUILD, runoutPause: RUNOUT_PAUSE });
+      c.streamId = crypto.randomUUID();
+      send(c, 'hello', { streamId: c.streamId, avatars: AVATARS, themes: THEMES, history, build: BUILD, runoutPause: RUNOUT_PAUSE });
       // Если компьютер игрока пропал из сети без закрытия соединения (сон, выдернутый кабель),
       // проверки TCP раз в 5 секунд замечают это примерно за полминуты, а не за несколько минут.
       try { req.socket.setKeepAlive(true, 5000); } catch (e) { /* не страшно */ }
@@ -1388,8 +1392,6 @@ const server = http.createServer(async (req, res) => {
 function goOffline(c, res) {
   if (c.res !== res) return;
   c.res = null;
-  const acting = game.toAct >= 0 && game.seats[game.toAct] && game.seats[game.toAct].id === c.id;
-  if (acting && !turnTimer && !paused) { turnTotal = OFFLINE_TURN_MS; armTurn(OFFLINE_TURN_MS); }
   checkPauseVotes();
   checkRebuyVotes();
   autoStreet(); // ушёл дилер — улицы открываются сами

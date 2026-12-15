@@ -75,10 +75,11 @@ async function fixture(t) {
       streams.delete(close);
     }
     streams.add(close);
-    const player = { cmd: (type, fields) => post('cmd', { token, type, ...fields }), close };
+    const player = { reconnect: () => connect(token), away: () => fetch(base + '/api/away', { method: 'POST', body: JSON.stringify({ token, streamId: player.streamId }) }), cmd: (type, fields) => post('cmd', { token, type, ...fields }), close };
     let event;
     lines.on('line', line => {
       if (line.startsWith('event: ')) event = line.slice(7);
+      if (event === 'hello' && line.startsWith('data: ')) player.streamId = JSON.parse(line.slice(6)).streamId;
       if (event === 'state' && line.startsWith('data: ')) player.state = JSON.parse(line.slice(6));
     });
     await until(() => player.state, 'Нет состояния стола');
@@ -147,6 +148,41 @@ for (const mode of ['ручная', 'автоматическая', 'турни�
       await until(() => host.state.phase === 'preflop', 'Вторая раздача не началась');
       assert.equal(host.state.button, next.state.you.seat);
     }
+  });
+}
+
+for (const turnMs of [0, 30000]) {
+  test('возвращение на своём ходу, лимит ' + turnMs, async t => {
+    const f = await fixture(t);
+    await f.start();
+    const host = await f.join('Ведущий', avatars[0]);
+    const guest = await f.join('Гость', avatars[1]);
+    await host.cmd('settings', { turnMs });
+    await guest.cmd('ready', { value: true });
+    await host.cmd('start');
+    await until(() => host.state.buttonDraw, 'Нет жеребьёвки');
+    const actor = [host, guest].find(p => p.state.you.seat === host.state.buttonDraw.winner);
+    const other = actor === host ? guest : host;
+    const seat = actor.state.you.seat;
+    await actor.cmd('deal');
+    await until(() => actor.state.toAct === seat, 'Нет хода');
+    const before = actor.state.turnLeft;
+    await delay(100);
+    await actor.away();
+    await until(() => !other.state.seats[seat].connected && other.state.turnLeft > 0, 'Нет таймера');
+    const back = await actor.reconnect();
+    assert.equal(back.state.turnTotal, turnMs);
+    if (turnMs) assert.ok(back.state.turnLeft > 0 && back.state.turnLeft < before);
+    await actor.away(); // запоздалое сообщение от старой вкладки
+    await host.cmd('pauseRequest');
+    await until(() => back.state.paused, 'Новое соединение оборвалось');
+    back.close();
+    await until(() => !other.state.seats[seat].connected, 'Нет отключения');
+    const again = await actor.reconnect();
+    await again.cmd('resume');
+    await until(() => !again.state.paused, 'Пауза не снята');
+    assert.equal(again.state.turnTotal, turnMs);
+    assert.equal(again.state.toAct, seat);
   });
 }
 

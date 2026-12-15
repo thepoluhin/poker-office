@@ -211,6 +211,7 @@ function showLogin(message) {
   token = null;
   localStorage.removeItem(KEY);
   S = null;
+  clearTimeout(clockTimer);
   $('game').hidden = true;
   $('login').hidden = false;
   $('loginError').textContent = message || '';
@@ -219,8 +220,9 @@ function showLogin(message) {
 }
 
 // Закрыли вкладку или браузер — сразу сообщаем серверу, чтобы остальные увидели «офлайн» без задержки.
+let streamId;
 window.addEventListener('pagehide', () => {
-  if (token && es) navigator.sendBeacon('/api/away', JSON.stringify({ token }));
+  if (token && es && streamId) navigator.sendBeacon('/api/away', JSON.stringify({ token, streamId }));
 });
 function connect() {
   $('login').hidden = true;
@@ -230,10 +232,11 @@ function connect() {
     const h = JSON.parse(e.data);
     // сервер пересобран, а страница старая — перезагружаемся, чтобы у всех был один и тот же вид
     if (h.build && pageBuild && h.build !== pageBuild) { location.reload(); return; }
+    streamId = h.streamId;
     pageBuild = h.build;
     if (h.runoutPause) runoutPauseMs = h.runoutPause;
     clearLogs();
-    for (const n of JSON.parse(e.data).history) addNote(n, true);
+    for (const n of h.history) addNote(n, true);
     renderGameLog();
   });
   es.addEventListener('state', (e) => {
@@ -648,7 +651,6 @@ function render() {
   $('table').classList.toggle('spot', !!stage); // свет на участниках олл-ина и общих картах
 
   $('pot').innerHTML = `<div class="potrow">${S.pot > 0 ? potHtml(S.pot) : ''}${tclockHtml()}</div>`;
-  tclockTick();
   if (newHand) prevBoard = 0;
   // Общие карты лежат в контурах на сукне: флоп — три места в общей рамке, тёрн и ривер — каждый в своей.
   const shown = stage ? stage.board : S.board.length; // при олл-ине карты стола выходят по улицам
@@ -689,6 +691,7 @@ function render() {
   const myTurn = me >= 0 && S.toAct === me && !S.paused;
   if (myTurn && !wasMyTurn) SND.turn();
   wasMyTurn = myTurn;
+  tick();
 }
 
 function renderStatus() {
@@ -933,30 +936,39 @@ document.addEventListener('click', (e) => {
 });
 
 // ---------- таймер хода: кольцо вокруг аватарки ----------
+let clockTimer;
+document.addEventListener('visibilitychange', tick);
 function tick() {
+  clearTimeout(clockTimer);
+  if (!S || document.hidden) return;
+  const now = performance.now();
+  let delay = Infinity;
+  function nextSecond(left) {
+    if (left > 0) delay = Math.min(delay, (left % 1000 || 1000) + 1);
+  }
   if (S?.buttonDraw && S.autoDeal) {
     const counter = $('drawCountdown');
-    const ms = S.paused ? S.buttonDraw.remainingMs : drawDeadline - performance.now();
+    const ms = S.paused ? S.buttonDraw.remainingMs : drawDeadline - now;
+    nextSecond(ms);
     const text = 'До первой раздачи · ' + Math.max(0, Math.ceil(ms / 1000)) + ' с';
     if (counter && counter.textContent !== text) counter.textContent = text;
   }
-  if (S && tourPhase() === 'play' && !S.paused) {
-    const text = infoText(); // обратный отсчёт до роста блайндов
-    if ($('info').textContent !== text) $('info').textContent = text;
+  if (tourPhase() === 'play') {
     tclockTick();
+    nextSecond(tourDeadline - now);
   }
-  if (S && S.toAct >= 0) {
+  if (S.toAct >= 0) {
     const ring = document.querySelector('.seat.turn .prog');
     if (ring) {
-      const left = S.paused ? S.turnLeft : Math.max(0, deadline - performance.now());
+      const left = S.paused ? S.turnLeft : Math.max(0, deadline - now);
+      if (left > 0) delay = Math.min(delay, 50);
       const part = S.turnTotal ? Math.min(1, left / S.turnTotal) : 1; // без ограничения времени кольцо стоит полным
       ring.style.strokeDashoffset = RING * (1 - part);
       ring.style.stroke = part > 0.5 ? '#30d158' : part > 0.2 ? '#ffd60a' : '#ff453a';
     }
   }
-  requestAnimationFrame(tick);
+  if (!S.paused && Number.isFinite(delay)) clockTimer = setTimeout(tick, delay);
 }
-requestAnimationFrame(tick);
 
 // ---------- пауза и запросы ----------
 // Запрос, который ждёт решения (пауза или докупка), показывается крупной карточкой под верхней панелью.
@@ -1189,7 +1201,7 @@ function renderGameLog() {
       continue;
     }
     const mv = n.move || n.act;
-    h += `<div class="la ${mv}${n.allIn ? ' allin' : ''}" ${style}><i></i><b>${esc(n.name || '')}</b><span class="mv">${moveText(n)}${n.allIn ? ' · олл-ин' : ''}${n.timeout ? ' · время вышло' : ''}</span></div>`;
+    h += `<div class="la${n.allIn ? ' allin' : ''}" data-move="${esc(mv)}" ${style}><i></i><b>${esc(n.name || '')}</b><span class="mv">${moveText(n)}${n.allIn ? ' · олл-ин' : ''}${n.timeout ? ' · время вышло' : ''}</span></div>`;
   }
   el.innerHTML = h || '<div class="empty">Игра ещё не началась</div>';
   if (atBottom) el.scrollTop = el.scrollHeight;

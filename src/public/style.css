@@ -540,13 +540,13 @@ button.primary.deal-go:hover { background: #ffe14d; }
 .handhd:first-child { margin-top: 0; padding-top: 0; box-shadow: none; }
 .street { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); min-height: 32px; margin-top: var(--s2); font-size: 11px; font-weight: 600; letter-spacing: .04em; color: var(--label-2); text-transform: uppercase; }
 .street .cc, .la .cc { display: flex; gap: 2px; }
-.la { display: flex; align-items: center; gap: var(--s2); min-height: 24px; padding-left: var(--s2); font-size: 12px; }
-.la b { font-weight: 600; white-space: nowrap; }
-.la .mv { color: var(--label-2); white-space: nowrap; }
-.la.call .mv, .la.check .mv { color: var(--label); }
-.la.bet .mv, .la.raise .mv { color: var(--yellow); font-weight: 600; }
+.la { flex: none; display: flex; align-items: center; gap: var(--s2); min-height: 24px; padding-left: var(--s2); font-size: 12px; }
+.la b { font-weight: 600; overflow-wrap: anywhere; }
+.la .mv { color: var(--label-2); overflow-wrap: anywhere; }
+.la[data-move="call"] .mv, .la[data-move="check"] .mv { color: var(--label); }
+.la[data-move="bet"] .mv, .la[data-move="raise"] .mv { color: var(--yellow); font-weight: 600; }
 .la.allin .mv { color: var(--red); font-weight: 600; }
-.la.fold { opacity: .5; }
+.la[data-move="fold"] { opacity: .5; }
 .la .hn { margin-left: auto; font-size: 11px; color: var(--label-2); white-space: nowrap; }
 .la.show { min-height: 36px; }
 .lw { margin-top: var(--s2); padding: 6px var(--s3); border-radius: var(--r2); background: rgba(48, 209, 88, .14); color: var(--green); font-size: 12px; font-weight: 600; }

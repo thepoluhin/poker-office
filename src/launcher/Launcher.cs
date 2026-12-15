@@ -8,6 +8,8 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
+using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -17,7 +19,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Покер Офис")]
 [assembly: AssemblyProduct("Покер Офис")]
-[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.4.1.0")]
 
 static class Program
 {
@@ -627,35 +629,41 @@ class MainForm : Form
     // Сервер (Node.js с игрой внутри) хранится в ресурсах exe и распаковывается при первом запуске новой версии.
     // Имя файла всегда одно и то же: брандмауэр и антивирус запоминают разрешение по пути к программе,
     // и с новым именем после каждого обновления сеть пришлось бы разрешать заново.
-    string ExtractServer()
+    static bool MatchesServer(string file)
     {
-        Assembly asm = Assembly.GetExecutingAssembly();
-        using (Stream res = asm.GetManifestResourceStream("poker-server.exe"))
+        using (var sha = SHA256.Create())
+        using (var input = File.OpenRead(file))
+            return BitConverter.ToString(sha.ComputeHash(input)).Replace("-", "") == ServerBuild.Hash;
+    }
+
+    static string ExtractServer(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        string target = Path.Combine(dir, "poker-server.exe");
+        if (File.Exists(target) && MatchesServer(target)) return target;
+
+        string tmp = Path.Combine(dir, Path.GetRandomFileName());
+        try
         {
-            if (res == null) throw new Exception("В приложении нет встроенного сервера.");
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PokerLAN");
-            Directory.CreateDirectory(dir);
-            string target = Path.Combine(dir, "poker-server.exe");
-            string versionFile = Path.Combine(dir, "poker-server.version");
-            string version = res.Length.ToString("x") + "-" + File.GetLastWriteTimeUtc(Application.ExecutablePath).Ticks.ToString("x");
-            if (File.Exists(target) && File.Exists(versionFile) && File.ReadAllText(versionFile) == version) return target;
-            foreach (string old in Directory.GetFiles(dir, "poker-server-*.exe"))
-            {
-                try { File.Delete(old); } catch { }
-            }
-            string tmp = target + ".tmp";
-            using (FileStream f = File.Create(tmp)) res.CopyTo(f);
-            if (File.Exists(target)) File.Delete(target);
-            File.Move(tmp, target);
-            File.WriteAllText(versionFile, version);
+            using (Stream res = Assembly.GetExecutingAssembly().GetManifestResourceStream("poker-server.exe.gz"))
+            using (var gzip = new GZipStream(res, CompressionMode.Decompress))
+            using (var output = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write))
+                gzip.CopyTo(output);
+
+            if (!MatchesServer(tmp)) throw new InvalidDataException("Повреждён встроенный сервер.");
+            // Старые версии доверяют этому маркеру. При откате они должны распаковать свой сервер.
+            File.Delete(Path.Combine(dir, "poker-server.version"));
+            if (File.Exists(target)) File.Replace(tmp, target, null);
+            else File.Move(tmp, target);
             return target;
         }
+        finally { if (File.Exists(tmp)) File.Delete(tmp); }
     }
     void StartServer()
     {
         try
         {
-            string exe = ExtractServer();
+            string exe = ExtractServer(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PokerLAN"));
             ProcessStartInfo psi = new ProcessStartInfo(exe);
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;

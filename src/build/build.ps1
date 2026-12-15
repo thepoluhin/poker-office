@@ -1,12 +1,14 @@
 # Сборка приложения в один файл: POKER\Покер Офис.exe
 # Запуск:  powershell -ExecutionPolicy Bypass -File build.ps1
 # Нужны Node.js 25.5+ (флаг --build-sea) и .NET Framework 4 (есть в Windows).
+param([string]$OutputFile, [switch]$UseExistingAvatars)
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $src = Split-Path -Parent $here
 $root = Split-Path -Parent $src
 $out = Join-Path $here '.out'
 $exe = Join-Path $root ([string]::Concat([char]0x41F, [char]0x43E, [char]0x43A, [char]0x435, [char]0x440, ' ', [char]0x41E, [char]0x444, [char]0x438, [char]0x441, '.exe'))  # Покер Офис.exe
+if ($OutputFile) { $exe = [IO.Path]::GetFullPath($OutputFile) }
 $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 
 if (Test-Path $out) { Remove-Item $out -Recurse -Force }
@@ -14,16 +16,31 @@ New-Item -ItemType Directory $out | Out-Null
 
 Write-Host '1/4 tests'
 Push-Location $src
+node --check public/app.js
+if ($LASTEXITCODE -ne 0) { throw 'client syntax check failed' }
 node test.js | Select-Object -Last 1
 if ($LASTEXITCODE -ne 0) { throw 'tests failed' }
 Pop-Location
 
 Write-Host '2/4 server: Node.js + game in one exe'
-& (Join-Path $here 'avatars.ps1')
+if (!$UseExistingAvatars) { & (Join-Path $here 'avatars.ps1') }
 node (Join-Path $here 'bundle.js') $out
 if ($LASTEXITCODE -ne 0) { throw 'bundle failed' }
 node --build-sea (Join-Path $out 'sea-config.json')
 if ($LASTEXITCODE -ne 0) { throw 'build-sea failed' }
+
+$server = Join-Path $out 'poker-server.exe'
+$hash = (Get-FileHash -LiteralPath $server -Algorithm SHA256).Hash
+$meta = Join-Path $out 'ServerBuild.cs'
+Set-Content -LiteralPath $meta -Encoding ASCII -Value ('static class ServerBuild { public const string Hash = "' + $hash + '"; }')
+$inputFile = [IO.File]::OpenRead($server)
+try {
+  $compressed = [IO.File]::Create("$server.gz")
+  try {
+    $gzip = [IO.Compression.GZipStream]::new($compressed, [IO.Compression.CompressionMode]::Compress)
+    try { $inputFile.CopyTo($gzip) } finally { $gzip.Dispose() }
+  } finally { $compressed.Dispose() }
+} finally { $inputFile.Dispose() }
 
 Write-Host '3/4 icon'
 Add-Type -AssemblyName System.Drawing
@@ -74,11 +91,12 @@ foreach ($p in $pngs) { $bw.Write($p) }
 $bw.Close()
 
 Write-Host '4/4 window'
-if (Test-Path $exe) { Remove-Item $exe -Force }
-& $csc /nologo /target:winexe /optimize+ /codepage:65001 "/out:$exe" "/win32icon:$ico" `
-  "/resource:$(Join-Path $out 'poker-server.exe'),poker-server.exe" `
+$built = Join-Path $out 'launcher.exe'
+& $csc /nologo /target:winexe /optimize+ /codepage:65001 "/out:$built" "/win32icon:$ico" `
+  "/resource:$server.gz,poker-server.exe.gz" $meta `
   /r:System.Windows.Forms.dll /r:System.Drawing.dll (Join-Path $src 'launcher\Launcher.cs')
 if ($LASTEXITCODE -ne 0) { throw 'csc failed' }
+Copy-Item -LiteralPath $built -Destination $exe -Force
 
 Remove-Item $out -Recurse -Force
 Write-Host ("done: {0:N1} MB" -f ((Get-Item $exe).Length / 1MB))
